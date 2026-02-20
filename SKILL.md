@@ -1,241 +1,125 @@
 ---
 name: openclaw-e2e
-description: Spin up an isolated OpenClaw Docker container for end-to-end testing of plugins and skills.
-metadata:
-  {
-    "openclaw":
-      {
-        "emoji": "🧪",
-        "requires": { "bins": ["docker"] },
-        "install": [],
-      },
-  }
+description: Spin up an isolated OpenClaw Docker container for end-to-end testing of plugins and skills. Use when testing OpenClaw changes safely without affecting production, isolating plugin/skill testing from the main instance, or verifying functionality in a clean environment.
 ---
 
 # openclaw-e2e
 
 Spin up an isolated OpenClaw Docker container for end-to-end testing of plugins and skills.
 
-## Why use this?
-
-- Test changes safely without affecting production
-- Isolate plugin/skill testing from main OpenClaw instance
-- Verify functionality works in a clean environment
-
-## Prerequisites
-
-- Docker installed and running
-- Access to 1Password for gateway token
-- OpenClaw Docker image: `openclaw-dev:local`
-
 ## Quick Start
 
 ```bash
-# Start a test container
-openclaw-e2e start
-
-# Check status
-openclaw-e2e status
-
-# Run commands inside
-openclaw-e2e exec "ls -la ~/.openclaw"
-
-# Stop and cleanup
-openclaw-e2e stop
+openclaw-e2e start    # Spin up test container
+openclaw-e2e status   # Check if running
+openclaw-e2e exec "ls -la ~/.openclaw"  # Run command inside
+openclaw-e2e stop    # Cleanup
 ```
 
 ## Commands
 
 ### start
 
-Creates a minimal config, starts the container, sets up directories, and copies auth profiles for Ollama cloud models.
+Creates minimal config, starts container, sets up directories, copies auth profiles.
 
-```bash
-openclaw-e2e start
-```
-
-**What it does:**
-1. Fetches gateway token from 1Password
-2. Creates minimal config from template (no production secrets)
-3. Starts container `openclaw-dev-test` on port 18790
-4. Creates required directories
-5. Copies auth profiles for cloud model access
+**Prerequisites:**
+- Docker running
+- 1Password CLI authenticated
+- Image: `openclaw-dev:local`
 
 ### stop
 
-Stops and removes the test container.
-
-```bash
-openclaw-e2e stop
-```
+Stops and removes container.
 
 ### status
 
-Shows container status, port, and config info.
-
-```bash
-openclaw-e2e status
-```
+Shows container status and port.
 
 ### exec \<command\>
 
-Runs a command inside the container.
+Runs command inside container.
 
-```bash
-openclaw-e2e exec "ls -la ~/.openclaw"
-openclaw-e2e exec "cat ~/.openclaw/openclaw.json"
-```
+### logs [n]
 
-### logs
-
-Shows container logs.
-
-```bash
-openclaw-e2e logs
-```
+Shows last n lines of logs (default: 50).
 
 ## Configuration
 
-### Template Config
-
-The skill uses a minimal template config that includes:
-- Gateway mode (local)
-- Ollama cloud model (`minimax-m2.5:cloud`)
+Uses minimal template config (`assets/test-config.json`) with:
+- Gateway mode: local
+- Model: Ollama cloud (`minimax-m2.5:cloud`)
 - No Discord/tokens/secrets
 
-**Location:** `templates/test-config.json`
-
 ### What's Included
-
-- ✅ Gateway config (minimal)
-- ✅ Model provider config (Ollama cloud only)
-- ✅ Agent defaults
+- Gateway config (minimal)
+- Ollama cloud model provider
+- Agent defaults
 
 ### What's Excluded
+- Discord tokens/channels
+- Production credentials
+- Anthropic/OpenAI configs
 
-- ❌ Discord tokens/channels
-- ❌ Gateway auth tokens (use env var)
-- ❌ Any production credentials
-- ❌ Anthropic/OpenAI configs
+## Secrets Handling
 
-## Handling Secrets
-
-### NEVER copied to container:
-
+**NEVER copy to container:**
 - Discord bot tokens
 - Gateway tokens (use env var)
-- Any production API keys
+- Production API keys
 
-### Safe to copy:
+**Safe to copy:**
+- `auth-profiles.json` (Ollama cloud tokens)
 
-- Auth profiles (`auth-profiles.json`) — contains Ollama tokens for cloud models
-
-### Using env vars:
-
-- Gateway token: `OPENCLAW_GATEWAY_TOKEN` (fetched from 1Password)
-
-## Mounting Test Code
-
-### For plugins:
-
-```bash
-docker run -v /path/to/plugin:/home/node/.openclaw/workspace/plugins/my-plugin ...
-```
-
-### For skills:
-
-```bash
-docker run -v /path/to/skills:/home/node/.openclaw/workspace/skills ...
-```
-
-**Note:** After mounting new code, restart the container:
-
-```bash
-docker restart openclaw-dev-test
-```
+**Env vars:**
+- `OPENCLAW_GATEWAY_TOKEN` (fetched from 1Password)
 
 ## Troubleshooting
 
 ### Container exits immediately
-
-Check logs:
 ```bash
 openclaw-e2e logs
 ```
+- Missing token? Run `openclaw-e2e start`
+- Invalid config? Validate JSON
 
-Common issues:
-- Missing gateway token? Run `openclaw-e2e start` again
-- Invalid config? Validate JSON format
-
-### Permission denied errors
-
+### Permission denied
 ```bash
-openclaw-e2e exec "mkdir -p /home/node/.openclaw/[missing-dir]"
+openclaw-e2e exec "mkdir -p /home/node/.openclaw/[dir]"
 openclaw-e2e exec "chown -R node:node /home/node/.openclaw"
 ```
 
 ### Config version mismatch
-
-> Config was last written by a newer OpenClaw (2026.2.X); current version is Y.Y.Y
-
-Use matching OpenClaw version or recreate config:
 ```bash
-openclaw-e2e stop
-openclaw-e2e start
-```
-
-### Missing auth for cloud models
-
-Ensure auth profiles were copied:
-```bash
-openclaw-e2e exec "cat ~/.openclaw/agents/test/agent/auth-profiles.json"
+openclaw-e2e stop && openclaw-e2e start
 ```
 
 ## Quick Reference
 
-| Item | Value/Command |
-|------|---------------|
-| Container name | `openclaw-dev-test` |
-| Host port | `18790` |
-| Config path | `/home/node/.openclaw/openclaw.json` |
-| Gateway URL | `ws://localhost:18789` |
-| Scanner URL | `http://localhost:18790/scan` |
+| Item | Value |
+|------|-------|
+| Container | `openclaw-dev-test` |
+| Port | `18790` |
+| Config | `/home/node/.openclaw/openclaw.json` |
+| Gateway | `ws://localhost:18789` |
 
 ## Examples
 
-### Test a new plugin
-
+### Test a plugin
 ```bash
-# 1. Start test container
 openclaw-e2e start
-
-# 2. Mount your plugin
 docker cp ./my-plugin openclaw-dev-test:/home/node/.openclaw/workspace/plugins/
-
-# 3. Restart to load plugin
 docker restart openclaw-dev-test
-
-# 4. Check logs
 openclaw-e2e logs
-
-# 5. Test your plugin
-openclaw-e2e exec "your-plugin-command"
-
-# 6. Cleanup
 openclaw-e2e stop
 ```
 
-### Run API tests
-
+### API test
 ```python
 import requests
-
 SCANNER_URL = "http://localhost:18790"
-
-response = requests.post(f"{SCANNER_URL}/scan", json={
-    "content": "test content",
-    "features": {"prompt_guard": True},
-    "scan_tier": 1
+resp = requests.post(f"{SCANNER_URL}/scan", json={
+    "content": "test",
+    "features": {"prompt_guard": True}
 })
-print(response.json())
+print(resp.json())
 ```
