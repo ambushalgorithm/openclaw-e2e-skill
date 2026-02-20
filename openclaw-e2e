@@ -1,0 +1,225 @@
+#!/bin/bash
+# openclaw-e2e - Spin up isolated OpenClaw Docker container for E2E testing
+
+set -e
+
+CONTAINER_NAME="openclaw-dev-test"
+HOST_PORT="18790"
+CONFIG_TEMPLATE="templates/test-config.json"
+CONFIG_TARGET="/tmp/openclaw-test.json"
+SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
+log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+
+# Check prerequisites
+check_prereqs() {
+    if ! command -v docker &> /dev/null; then
+        log_error "Docker is not installed"
+        exit 1
+    fi
+    
+    if ! docker info &> /dev/null; then
+        log_error "Docker is not running"
+        exit 1
+    fi
+    
+    if [ ! -f "$SKILL_DIR/$CONFIG_TEMPLATE" ]; then
+        log_error "Config template not found: $CONFIG_TEMPLATE"
+        exit 1
+    fi
+}
+
+# Get gateway token from 1Password
+get_gateway_token() {
+    if [ -z "$OP_SERVICE_ACCOUNT_TOKEN" ]; then
+        if [ -f "$HOME/.op_service_account_token" ]; then
+            source "$HOME/.op_service_account_token" 2>/dev/null || true
+        fi
+    fi
+    
+    if [ -z "$OP_SERVICE_ACCOUNT_TOKEN" ]; then
+        log_error "1Password CLI not authenticated. Run: eval $(op signin)"
+        exit 1
+    fi
+    
+    GATEWAY_TOKEN=$(op item get "OpenClaw Gateway - Bot Robles - ai-agent" \
+        --vault "Bot(s) Robles" --field api_key --reveal 2>/dev/null) || {
+        log_error "Failed to get gateway token from 1Password"
+        exit 1
+    }
+    
+    echo "$GATEWAY_TOKEN"
+}
+
+# Start the test container
+cmd_start() {
+    log_info "Starting OpenClaw E2E test container..."
+    
+    # Check if container already exists
+    if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+        if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+            log_warn "Container is already running"
+            cmd_status
+            return
+        else
+            log_info "Removing old container..."
+            docker rm -f "$CONTAINER_NAME" > /dev/null
+        fi
+    fi
+    
+    # Check if image exists
+    if ! docker image ls openclaw-dev:local -q | grep -q .; then
+        log_error "Image 'openclaw-dev:local' not found"
+        log_info "Build it with: docker build -t openclaw-dev:local ."
+        exit 1
+    fi
+    
+    # Copy config template
+    log_info "Creating config from template..."
+    cp "$SKILL_DIR/$CONFIG_TEMPLATE" "$CONFIG_TARGET"
+    
+    # Get gateway token
+    log_info "Fetching gateway token..."
+    TOKEN=$(get_gateway_token)
+    
+    # Start container
+    log_info "Starting container on port $HOST_PORT..."
+    docker run -d --name "$CONTAINER_NAME" \
+        -p "${HOST_PORT}:18789" \
+        -v "$CONFIG_TARGET:/home/node/.openclaw/openclaw.json:ro" \
+        -e "OPENCLAW_GATEWAY_TOKEN=$TOKEN" \
+        openclaw-dev:local
+    
+    # Wait for container to start
+    sleep 2
+    
+    # Setup directories
+    log_info "Setting up directories..."
+    docker exec -u root "$CONTAINER_NAME" mkdir -p \
+        /home/node/.openclaw/canvas \
+        /home/node/.openclaw/cron \
+        /home/node/.openclaw/agents/test/agent \
+        /home/node/.openclaw/memory \
+        /home/node/.openclaw/media \
+        /home/node/.openclaw/devices \
+        /home/node/.openclaw/completions \
+        /home/node/.openclaw/credentials \
+        /home/node/.openclaw/identity \
+        /home/node/.openclaw/delivery-queue \
+        /home/node/.openclaw/logs \
+        /home/node/.openclaw/.config \
+        /home/node/.openclaw/.gitignore 2>/dev/null || true
+    
+    docker exec -u root "$CONTAINER_NAME" chown -R node:node /home/node/.openclaw 2>/dev/null || true
+    
+    # Copy auth profiles for Ollama cloud models
+    if [ -f "$HOME/.openclaw/agents/main/agent/auth-profiles.json" ]; then
+        log_info "Copying auth profiles..."
+        docker cp "$HOME/.openclaw/agents/main/agent/auth-profiles.json" \
+            "$CONTAINER_NAME:/home/node/.openclaw/agents/test/agent/"
+    else
+        log_warn "No auth-profiles.json found - cloud models may not work"
+    fi
+    
+    log_info "Container started successfully!"
+    echo ""
+    cmd_status
+}
+
+# Stop the test container
+cmd_stop() {
+    if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+        log_info "Stopping and removing container..."
+        docker rm -f "$CONTAINER_NAME" > /dev/null
+        log_info "Container removed"
+    else
+        log_warn "Container does not exist"
+    fi
+    
+    # Remove temp config
+    if [ -f "$CONFIG_TARGET" ]; then
+        rm -f "$CONFIG_TARGET"
+    fi
+}
+
+# Show status
+cmd_status() {
+    if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+        echo -e "${GREEN}Container: Running${NC}"
+        docker port "$CONTAINER_NAME" 2>/dev/null || true
+        echo ""
+        docker ps --filter "name=$CONTAINER_NAME" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+    else
+        echo -e "${YELLOW}Container: Not running${NC}"
+    fi
+}
+
+# Execute command inside container
+cmd_exec() {
+    if ! docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+        log_error "Container is not running. Run 'openclaw-e2e start' first."
+        exit 1
+    fi
+    
+    shift  # Remove 'exec' from args
+    docker exec "$CONTAINER_NAME" "$@"
+}
+
+# Show logs
+cmd_logs() {
+    if [ $# -eq 1 ]; then
+        docker logs --tail 50 "$CONTAINER_NAME"
+    else
+        docker logs --tail "${2:-50}" "$CONTAINER_NAME"
+    fi
+}
+
+# Show help
+cmd_help() {
+    echo "Usage: openclaw-e2e <command>"
+    echo ""
+    echo "Commands:"
+    echo "  start         Start the E2E test container"
+    echo "  stop         Stop and remove the container"
+    echo "  status       Show container status"
+    echo "  exec <cmd>   Run command inside container"
+    echo "  logs [n]     Show last n lines of logs (default: 50)"
+    echo "  help         Show this help"
+}
+
+# Main
+check_prereqs
+
+case "${1:-help}" in
+    start)
+        cmd_start
+        ;;
+    stop)
+        cmd_stop
+        ;;
+    status)
+        cmd_status
+        ;;
+    exec)
+        cmd_exec "$@"
+        ;;
+    logs)
+        cmd_logs "$@"
+        ;;
+    help|--help|-h)
+        cmd_help
+        ;;
+    *)
+        log_error "Unknown command: $1"
+        cmd_help
+        exit 1
+        ;;
+esac
